@@ -1,13 +1,82 @@
 use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::{env, fs, process};
+use std::{env, fs, process, str::FromStr};
 
 #[derive(Parser)]
 #[command(author, version, about)]
 struct Args {
     #[arg(short = 'p', long)]
     prompt: String,
+}
+
+#[derive(serde::Serialize)]
+struct Message {
+    role: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Value>,
+}
+
+enum Tool {
+    Read,
+    Write,
+    Bash,
+}
+
+impl FromStr for Tool {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "Read" => Ok(Tool::Read),
+            "Write" => Ok(Tool::Write),
+            "Bash" => Ok(Tool::Bash),
+            _ => Err(()),
+        }
+    }
+}
+
+fn execute_tool(tool: Tool, args: Value) -> Message {
+    match tool {
+        Tool::Read => {
+            let file_path = args["file_path"].as_str().unwrap_or("");
+            let message = Message {
+                role: "tool".to_string(),
+                content: Some(read(file_path)),
+                tool_call_id: None,
+                tool_calls: None,
+            };
+            return message;
+        }
+        Tool::Write => {
+            return Message {
+                role: "tool".to_string(),
+                content: None,
+                tool_call_id: None,
+                tool_calls: None,
+            };
+        }
+        Tool::Bash => {
+            return Message {
+                role: "tool".to_string(),
+                content: None,
+                tool_call_id: None,
+                tool_calls: None,
+            };
+        }
+    }
+}
+
+fn read(file_path: &str) -> String {
+    fs::read_to_string(file_path).unwrap_or("".to_string())
 }
 
 #[tokio::main]
@@ -29,60 +98,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::with_config(config);
 
     #[allow(unused_variables)]
-    let response: Value = client
-        .chat()
-        .create_byot(json!({
-            "messages": [
-                {
-                    "role": "user",
-                    "content": args.prompt
-                }
-            ],
-            "model": "anthropic/claude-haiku-4.5",
-            "tools": [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "Read",
-                        "description": "Read and return the contents of a file",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "file_path": {
-                                    "type": "string",
-                                    "description": "The path to the file to read"
-                                }
-                            },
-                            "required": ["file_path"]
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message {
+        role: "user".to_string(),
+        tool_call_id: None,
+        content: Some(args.prompt),
+        tool_calls: None,
+    });
+    loop {
+        let response: Value = client
+            .chat()
+            .create_byot(json!({
+                "messages": &messages,
+                "model": "anthropic/claude-haiku-4.5",
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "Read",
+                            "description": "Read and return the contents of a file",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "file_path": {
+                                        "type": "string",
+                                        "description": "The path to the file to read"
+                                    }
+                                },
+                                "required": ["file_path"]
+                            }
                         }
                     }
-                }
-            ]
-        }))
-        .await?;
+                ]
+            }))
+            .await?;
+        // You can use print statements as follows for debugging, they'll be visible when running tests.
+        eprintln!("Logs from your program will appear here!");
 
-    // You can use print statements as follows for debugging, they'll be visible when running tests.
-    eprintln!("Logs from your program will appear here!");
+        // TODO: Uncomment the lines below to pass the first stage
+        messages.push(Message {
+            role: "assistant".to_string(),
+            content: response["choices"][0]["message"]["content"]
+                .as_str()
+                .map(|v| v.to_string()),
+            tool_call_id: None,
+            tool_calls: Some(response["choices"][0]["message"]["tool_calls"].clone()),
+        });
 
-    // TODO: Uncomment the lines below to pass the first stage
-    if let Some(content) = response["choices"][0]["message"]["content"].as_str() {
-        println!("{}", content);
-    }
-    if let Some(tool_calls) = response["choices"][0]["message"]["tool_calls"].as_array() {
-        if let Some(tool_call) = tool_calls.first() {
-            if let Some(tool_name) = tool_call["function"]["name"].as_str() {
-                if tool_name == "Read" {
-                    let args_str = tool_call["function"]["arguments"].as_str().unwrap_or("");
-                    let args: Value = serde_json::from_str(args_str).unwrap();
-
-                    let file_path = args["file_path"].as_str().unwrap_or("");
-                    let contents =
-                        fs::read_to_string(file_path).expect("Should have read the file contents");
-                    println!("{}", contents);
+        if let Some(tool_calls) = response["choices"][0]["message"]["tool_calls"].as_array() {
+            for tool_call in tool_calls {
+                if let Some(tool_name) = tool_call["function"]["name"].as_str() {
+                    match tool_name.parse::<Tool>() {
+                        Ok(tool) => {
+                            let args_str =
+                                tool_call["function"]["arguments"].as_str().unwrap_or("");
+                            let id = tool_call["id"].as_str().unwrap_or("");
+                            let args: Value = serde_json::from_str(args_str).unwrap();
+                            let mut message = execute_tool(tool, args);
+                            message.tool_call_id = Some(id.to_string());
+                            messages.push(message);
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
+        } else {
+            if let Some(content) = messages.last().and_then(|m| m.content.as_ref()) {
+                println!("{}", content);
+            }
+            break;
         }
     }
-
     Ok(())
 }
