@@ -1,7 +1,7 @@
 use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
 use serde_json::{Value, json};
-use std::{env, process};
+use std::{env, fs, process};
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -67,6 +67,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // TODO: Uncomment the lines below to pass the first stage
     if let Some(content) = response["choices"][0]["message"]["content"].as_str() {
         println!("{}", content);
+    }
+    if let Some(tool_calls) = response["choices"][0]["message"]["tool_calls"].as_array() {
+        if let Some(tool_call) = tool_calls.first() {
+            if let Some(tool_name) = tool_call["function"]["name"].as_str() {
+                if tool_name == "Read" {
+                    let args_str = tool_call["function"]["arguments"].as_str().unwrap_or("");
+                    let args: Value = serde_json::from_str(args_str).unwrap();
+
+                    let file_path = args["file_path"].as_str().unwrap_or("");
+                    let contents =
+                        fs::read_to_string(file_path).expect("Should have read the file contents");
+                    println!("{}", contents);
+                }
+            }
+        }
     }
 
     Ok(())
