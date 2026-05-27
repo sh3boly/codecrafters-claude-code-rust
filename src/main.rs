@@ -2,7 +2,13 @@ use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{env, fs, io::Write, process, str::FromStr};
+use std::{
+    env, fs,
+    io::Write,
+    process,
+    process::{Command, Output},
+    str::FromStr,
+};
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -68,13 +74,29 @@ fn execute_tool(tool: Tool, args: Value) -> Message {
             };
         }
         Tool::Bash => {
+            let command = args["command"].as_str().unwrap_or("");
+            let result = bash(command);
             return Message {
                 role: "tool".to_string(),
-                content: None,
+                content: Some(result),
                 tool_call_id: None,
                 tool_calls: None,
             };
         }
+    }
+}
+
+fn bash(command: &str) -> String {
+    let output = Command::new("sh").args(["-c", command]).output();
+    match output {
+        Ok(op) => {
+            if op.status.success() {
+                String::from_utf8_lossy(&op.stdout).to_string()
+            } else {
+                String::from_utf8_lossy(&op.stderr).to_string()
+            }
+        }
+        Err(err) => format!("Failed to execute command: {err}").to_string(),
     }
 }
 
@@ -158,6 +180,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 },
                             }
                         }
+                    },
+                    {
+                      "type": "function",
+                      "function": {
+                        "name": "Bash",
+                        "description": "Execute a shell command",
+                        "parameters": {
+                          "type": "object",
+                          "required": ["command"],
+                          "properties": {
+                            "command": {
+                              "type": "string",
+                              "description": "The command to execute"
+                            }
+                          }
+                        }
+                      }
                     }
                 ]
             }))
