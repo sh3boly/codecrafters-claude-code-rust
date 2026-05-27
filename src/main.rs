@@ -2,7 +2,7 @@ use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{env, fs, process, str::FromStr};
+use std::{env, fs, io::Write, process, str::FromStr};
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -57,9 +57,12 @@ fn execute_tool(tool: Tool, args: Value) -> Message {
             return message;
         }
         Tool::Write => {
+            let file_path = args["file_path"].as_str().unwrap_or("");
+            let content = args["content"].as_str().unwrap_or("");
+            write(file_path, content);
             return Message {
                 role: "tool".to_string(),
-                content: None,
+                content: Some(content.to_string()),
                 tool_call_id: None,
                 tool_calls: None,
             };
@@ -73,6 +76,12 @@ fn execute_tool(tool: Tool, args: Value) -> Message {
             };
         }
     }
+}
+
+fn write(file_path: &str, content: &str) {
+    let mut file = fs::File::create(file_path).expect("Failed to create file");
+    file.write_all(content.as_bytes())
+        .expect("Failed to write file");
 }
 
 fn read(file_path: &str) -> String {
@@ -126,6 +135,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 },
                                 "required": ["file_path"]
+                            }
+                        }
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "Write",
+                            "description": "Write content to a file",
+                            "parameters": {
+                                "type": "object",
+                                "required": ["file_path", "content"],
+                                "properties": {
+                                    "file_path": {
+                                        "type": "string",
+                                        "description": "The path to the file to write to"
+                                    },
+                                    "content": {
+                                        "type": "string",
+                                        "description": "The content to write to the file"
+                                    }
+                                },
                             }
                         }
                     }
